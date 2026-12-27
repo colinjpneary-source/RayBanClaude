@@ -75,6 +75,8 @@ final class SessionViewModel: ObservableObject {
     private var gatewayMemorySent = false
     /// The photo Claude received last (for "Take a photo" → save to the photo library)
     private var lastPhoto: (data: Data, date: Date)?
+    /// Why the glasses failed on the most recent photo (nil = no failure)
+    private var glassesFailure: String?
     /// For this long the last photo still counts as "the photo from just now"
     private let lastPhotoValidity: TimeInterval = 120
     /// Route of the question currently being processed
@@ -602,7 +604,12 @@ final class SessionViewModel: ObservableObject {
         } else if viaChannel {
             do {
                 armWatchdog(replyTimeout: false)
-                try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image))
+                // Glasses failed during this question → say so, and label an iPhone photo as such
+                let failure = VisionIntent.needsImage(text) ? glassesFailure : nil
+                let note = failure.map { "\n\n" + Self.photoNote(hasPhoto: image != nil, failure: $0) } ?? ""
+                try await bridge.send(.init(id: id, text: text + note,
+                                            source: image != nil && failure != nil ? .iPhone : activeFrameSource,
+                                            mode: modeManager.activeMode, image: image))
             } catch {
                 errorMessage = error.localizedDescription
                 finishProcessing()
@@ -630,7 +637,11 @@ final class SessionViewModel: ObservableObject {
     /// Take a fresh photo and remember it as "the photo from just now". Glasses first – if they can't right now,
     /// the iPhone camera steps in (if the app is open).
     private func takePhoto() async -> Data? {
+        glassesFailure = nil
         var captured = await activeSource.capturePhoto()
+        if captured == nil, activeFrameSource == .rayBan {
+            glassesFailure = rayBanManager.captureFailure ?? "unknown reason"
+        }
         if captured == nil, activeFrameSource == .rayBan, let fallback = await iPhoneFallbackPhoto() {
             notice = "Glasses not ready – photo with the iPhone camera"
             captured = fallback
@@ -639,6 +650,13 @@ final class SessionViewModel: ObservableObject {
         lastPhoto = (photo, Date())
         transcript.append(TranscriptMessage(role: .system, text: "📸 Photo sent to Claude"))
         return photo
+    }
+
+    /// Tells Claude which camera took the photo and why the glasses did not
+    private static func photoNote(hasPhoto: Bool, failure: String) -> String {
+        hasPhoto
+            ? "(Photo from the iPhone camera, not the glasses. Glasses error: \(failure))"
+            : "(Photo not possible. Glasses error: \(failure))"
     }
 
     /// Fallback photo with the iPhone camera (only when the app is in the foreground – otherwise iOS blocks the camera)
@@ -795,11 +813,15 @@ final class SessionViewModel: ObservableObject {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         let photo = await takePhoto()
         if photo == nil { notice = "Photo not possible – glasses ready?" }
+        let failure = glassesFailure
+        let text = failure.map { Self.photoNote(hasPhoto: photo != nil, failure: $0) }
+            ?? (photo == nil ? "(Photo not possible – camera not ready)" : "")
         do {
             // Reply even without a photo – otherwise Claude waits in vain
             try await bridge.send(.init(id: "photo-\(UUID().uuidString.prefix(8))",
-                                        text: photo == nil ? "(Photo not possible – camera not ready)" : "",
-                                        source: activeFrameSource, mode: modeManager.activeMode, image: photo, inReplyTo: id))
+                                        text: text,
+                                        source: photo != nil && failure != nil ? .iPhone : activeFrameSource,
+                                        mode: modeManager.activeMode, image: photo, inReplyTo: id))
         } catch {
             errorMessage = error.localizedDescription
         }

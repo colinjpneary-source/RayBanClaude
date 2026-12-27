@@ -32,7 +32,13 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published private(set) var latestFrame: Data?
     @Published private(set) var latestImage: UIImage?
     @Published private(set) var isRunning: Bool = false
-    @Published private(set) var connectionStatus: FrameSourceStatus = .disconnected
+    @Published private(set) var connectionStatus: FrameSourceStatus = .disconnected {
+        didSet { if case .error(let message) = connectionStatus { noteFailure(message) } }
+    }
+    /// Why the last photo attempt failed – the status itself falls back to “Ready” after a few seconds
+    private(set) var captureFailure: String?
+    /// How far the current attempt got (part of `captureFailure`)
+    private var captureStep = "start"
     @Published private(set) var frameCount: Int = 0
     let sourceType: FrameSourceType = .rayBan
 
@@ -257,15 +263,22 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Trigger a photo directly on the glasses (sharper than a video frame). Starts the camera on
     /// demand and switches it off again after a short grace period.
     func capturePhoto() async -> Data? {
-        guard isArmed else { return nil }
+        captureFailure = nil
+        captureStep = "start"
+        guard isArmed else {
+            noteFailure("Glasses camera is not active in the app")
+            return nil
+        }
         if !isRunning {
             guard await bringUpCamera() else {
+                noteFailure("Camera did not start, no error reported")
                 scheduleIdleStop()
                 return nil
             }
             try? await Task.sleep(nanoseconds: exposureSettleDelay)
         }
         idleStopTask?.cancel()
+        captureStep = "taking the photo"
         var photo = await takePhoto()
         var attempt = 0
         while let data = photo, Self.isNearlyBlack(data), attempt < blackPhotoRetries {
@@ -274,8 +287,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             try? await Task.sleep(nanoseconds: blackRetryDelay)
             photo = await takePhoto()
         }
+        if photo == nil { noteFailure("Camera was running but delivered no photo") }
         scheduleIdleStop()
         return photo
+    }
+
+    /// Remember the first failure of an attempt – later ones are usually just consequences
+    private func noteFailure(_ message: String) {
+        guard captureFailure == nil else { return }
+        captureFailure = "\(message) (step: \(captureStep))"
+        print("[Glasses] Failure: \(captureFailure ?? message)")
     }
 
     /// True if the JPEG is (almost) completely black. Undecodable data counts as not black.
@@ -444,6 +465,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         connectionStatus = .connecting
 
         // 1. Registration and camera permission
+        captureStep = "permission check"
         guard await ensureAccess(), !Task.isCancelled else { return nil }
         let sinceLast = Date().timeIntervalSince(lastTeardown)
         if sinceLast < sessionGap {
@@ -452,6 +474,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         guard !Task.isCancelled, isArmed else { return nil }
 
         // 2. Device session
+        captureStep = "creating the session"
         let session: DeviceSession
         do {
             // Named device, not AutoDeviceSelector: that one fills in asynchronously and is still
@@ -466,6 +489,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             return nil
         }
         deviceSession = session
+        captureStep = "starting the session"
         // Subscribe before start() – publishers don't replay anything
         session.statePublisher.listen { [weak self] state in
             Task { @MainActor [weak self] in self?.handle(sessionState: state, of: session) }
@@ -510,6 +534,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         guard let session = await startedSession(), !Task.isCancelled, camera == nil else { return }
 
         // 3. Camera + stream – a stopped camera is invalid, so add it anew for every photo
+        captureStep = "adding the camera"
         let cam: Camera
         do {
             guard let created = try session.addCamera(config: streamConfig) else {
@@ -532,6 +557,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             audioSettled = true
         }
         guard !Task.isCancelled, camera === cam else { return }
+        captureStep = "starting the video stream"
         cam.stream.start()
     }
 
@@ -586,6 +612,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         case .stopped:
             isRunning = false
             if isArmed {
+                noteFailure("The glasses stopped the video stream")
                 // Ended externally (e.g. temple closed) → tear down the camera, the next photo restarts it
                 let status = connectionStatus.isReady || connectionStatus == .connecting ? restingStatus : connectionStatus
                 if keepsSession { stopCamera(status: status) } else { teardown(status: status) }
@@ -716,6 +743,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             if gesturesEnabled, inputs == nil { scheduleInputsAttach(to: session, waitForDevice: true) }
         case .stopped:
             // Ended externally: tap and hold on the touchpad, temples closed, glasses off
+            noteFailure("The glasses ended the session")
             sessionEnded()
         case .idle, .starting, .stopping:
             break
