@@ -10,7 +10,8 @@ import AVFoundation
 final class AudioSessionManager {
     static let shared = AudioSessionManager()
 
-    private let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+    private let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP,
+                                                                  .mixWithOthers] // other apps (TikTok, music) keep playing
 
     private init() {
         setupNotifications()
@@ -113,11 +114,10 @@ final class AudioSessionManager {
         case .began:
             NotificationCenter.default.post(name: .audioInterruptionBegan, object: nil)
         case .ended:
-            let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            if AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume) {
-                try? configureForVoiceChat()
-                NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
-            }
+            // Resume even without the system's hint – otherwise "Hey Claude" stays dead after another app.
+            // Harmless for that app, because this session mixes with others.
+            try? configureForVoiceChat()
+            NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
         @unknown default:
             break
         }
