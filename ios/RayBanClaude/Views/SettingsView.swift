@@ -283,8 +283,9 @@ struct SettingsView: View {
             if let hint = rayBanManager.updateHint {
                 Label(hint, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.hudWarn)
             }
+            Toggle("Conversation coach (double tap)", isOn: $viewModel.config.coachOnDoubleTap)
             Toggle("Gestures (experimental)", isOn: $viewModel.config.glassesGestures)
-            if viewModel.config.glassesGestures, rayBanManager.isRegistered {
+            if viewModel.config.glassesGestures || viewModel.config.coachOnDoubleTap, rayBanManager.isRegistered {
                 LabeledContent("Gestures", value: rayBanManager.gesturesActive ? "active" : "not active")
                 if let hint = rayBanManager.gestureHint {
                     Label(hint, systemImage: "hand.tap").font(.caption).foregroundStyle(Color.hudWarn)

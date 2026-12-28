@@ -653,6 +653,9 @@ function saveHistory(speaker: 'du' | 'claude', text: string, note = ''): void {
   }
 }
 
+/** Mode name the app uses for the conversation coach */
+const COACH_MODE = 'Coach'
+
 function deliver(msg: Inbound): void {
   // Only send the (long) mode prompt when the mode changes – saves tokens
   const modeChanged = !!msg.mode && msg.mode !== session.lastMode
@@ -673,10 +676,12 @@ function deliver(msg: Inbound): void {
 
   void mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
   broadcast({ type: 'ack', id: msg.id })
-  logActivity({ direction: 'in', source: msg.source, text: msg.text || content, hasImage: !!msg.image })
-  if (msg.text) saveHistory('du', msg.text, msg.image ? ' 📷' : '')
+  const isCoach = msg.mode === COACH_MODE
+  logActivity({ direction: 'in', source: msg.source, text: isCoach ? '🗣 (conversation)' : msg.text || content, hasImage: !!msg.image })
+  // Coach messages contain other people's words: not kept in the history
+  if (msg.text && !isCoach) saveHistory('du', msg.text, msg.image ? ' 📷' : '')
   const imageInfo = msg.image ? ` [+image ${(msg.image.bytes / C.BYTES_PER_KB).toFixed(0)} KB]` : ''
-  log(`← ${msg.source}: ${preview(msg.text)}${imageInfo}`)
+  log(`← ${msg.source}: ${isCoach ? '(conversation)' : preview(msg.text)}${imageInfo}`)
 }
 
 function saveImage(buf: Uint8Array, source: Source): NonNullable<Inbound['image']> {

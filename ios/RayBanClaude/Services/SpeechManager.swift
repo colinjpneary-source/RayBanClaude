@@ -109,6 +109,8 @@ final class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
 enum ListenMode: Equatable {
     case standby
     case command
+    /// Conversation coach: keeps listening and hands over what was said at each pause
+    case coach
 }
 
 @MainActor
@@ -121,6 +123,8 @@ final class SpeechManager: NSObject, ObservableObject {
 
     /// Recognized command after a speech pause
     var onSpeechPause: ((String) -> Void)?
+    /// Coach mode: a stretch of conversation that ended in a pause
+    var onCoachChunk: ((String) -> Void)?
     /// Wake word recognized – the command is now being recorded
     var onWakeWord: (() -> Void)?
     /// Speech output finished naturally (not on cancellation)
@@ -251,6 +255,14 @@ final class SpeechManager: NSObject, ObservableObject {
                     self.enterStandby()
                 }
             }
+        } else if mode == .coach {
+            // Long stretches without a pause are handed over too (recognition has a time limit)
+            standbyRefreshTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == session else { return }
+                    self.flushCoach()
+                }
+            }
         } else if let noSpeechTimeout {
             startNoSpeechTimer(noSpeechTimeout, session: session)
         }
@@ -327,7 +339,7 @@ final class SpeechManager: NSObject, ObservableObject {
         if audioEngine.isRunning { audioEngine.stop() }
         switch mode {
         case .standby: enterStandby()
-        case .command: handleRecognitionEnd()
+        case .command, .coach: handleRecognitionEnd()
         case nil: break
         }
     }
@@ -357,15 +369,38 @@ final class SpeechManager: NSObject, ObservableObject {
             guard !transcribedText.isEmpty else { return }
             resetSilenceTimer()
             if isFinal { handlePause() }
+        case .coach:
+            transcribedText = text
+            guard !text.isEmpty else { return }
+            resetSilenceTimer()
+            if isFinal { flushCoach() }
         case nil:
             break
         }
+    }
+
+    /// Coach mode: hand over what was heard and keep listening
+    private func flushCoach(restartDelay: TimeInterval = 0) {
+        guard listenMode == .coach else { return }
+        let text = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        stopListening()
+        DispatchQueue.main.asyncAfter(deadline: .now() + restartDelay) { [weak self] in
+            guard let self else { return }
+            if self.listenMode == nil, !self.isSpeaking {
+                do { try self.startListening(mode: .coach) } catch { self.onListeningStopped?(nil) }
+            }
+        }
+        if !text.isEmpty { onCoachChunk?(text) }
     }
 
     /// Recognition ended (error, silence, Apple's time limit)
     private func handleRecognitionEnd() {
         if listenMode == .standby {
             scheduleStandbyRestart()
+            return
+        }
+        if listenMode == .coach {
+            flushCoach(restartDelay: 0.5) // silence or time limit – start a new recognition
             return
         }
         let heard = transcribedText
@@ -401,7 +436,7 @@ final class SpeechManager: NSObject, ObservableObject {
         silenceTimer = Timer.scheduledTimer(withTimeInterval: pauseThreshold, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == session else { return }
-                self.handlePause()
+                if self.listenMode == .coach { self.flushCoach() } else { self.handlePause() }
             }
         }
     }
