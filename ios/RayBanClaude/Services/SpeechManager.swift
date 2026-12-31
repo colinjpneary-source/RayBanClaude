@@ -522,8 +522,12 @@ final class SpeechManager: NSObject, ObservableObject {
     /// Best installed voice for the language (Premium > Enhanced > Standard)
     private static func bestVoice(for code: String) -> AVSpeechSynthesisVoice? {
         let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == code }
+        // Nothing good for this exact region → take a good voice of the same language (e.g. en-GB for en-US)
+        let related = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(code.prefix(2)) }
         return voices.first { $0.quality == .premium }
             ?? voices.first { $0.quality == .enhanced }
+            ?? related.first { $0.quality == .premium }
+            ?? related.first { $0.quality == .enhanced }
             ?? AVSpeechSynthesisVoice(language: code)
     }
 }

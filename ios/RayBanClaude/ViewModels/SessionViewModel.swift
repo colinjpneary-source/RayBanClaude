@@ -81,6 +81,8 @@ final class SessionViewModel: ObservableObject {
     private let lastPhotoValidity: TimeInterval = 120
     /// Route of the question currently being processed
     private var processingRoute: Route = .none
+    /// The user wants to be connected: keep the mic alive through dropouts, or iOS suspends the app
+    private var wantsConnection = false
 
     // Conversation coach
     private(set) var isCoaching = false
@@ -258,6 +260,10 @@ final class SessionViewModel: ObservableObject {
             pendingPermission = nil
             if route == .direct {
                 activateDirect()
+            } else if wantsConnection && config.wakeWordEnabled {
+                // Releasing the mic here would leave the app dead until it is opened again
+                if speechManager.listenMode != .command, !speechManager.isSpeaking { speechManager.enterStandby() }
+                state = .disconnected
             } else if state != .disconnected {
                 speechManager.releaseMicrophone()
                 state = .disconnected
@@ -382,7 +388,7 @@ final class SessionViewModel: ObservableObject {
             state = .listening
             return
         }
-        if canTalk && config.wakeWordEnabled {
+        if (canTalk || wantsConnection) && config.wakeWordEnabled {
             speechManager.enterStandby()
         } else {
             speechManager.releaseMicrophone() // without the wake word nobody needs the microphone
@@ -419,6 +425,7 @@ final class SessionViewModel: ObservableObject {
         errorMessage = nil
         if config.connectionMode.usesPC {
             if config.baseURL != nil, !config.channelToken.isEmpty {
+                wantsConnection = true
                 await bridge.connect()
             } else if !config.hasDirectKey {
                 errorMessage = "Not paired yet – scan the QR code in the PC dashboard or set up \"No PC\" in Settings"
@@ -437,6 +444,7 @@ final class SessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        wantsConnection = false
         isCoaching = false
         speechManager.releaseMicrophone()
         speechManager.stopSpeaking()
@@ -780,6 +788,7 @@ final class SessionViewModel: ObservableObject {
         let currentRoute = route
         guard currentRoute != .none else {
             errorMessage = "Not connected – pair with the PC or set up \"No PC\""
+            speak("I can't reach your PC right now.", audioPath: nil)
             return
         }
 

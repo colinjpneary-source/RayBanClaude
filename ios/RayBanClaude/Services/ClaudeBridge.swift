@@ -328,11 +328,9 @@ final class ClaudeBridge: NSObject, ObservableObject {
     /// and two paths triggered reconnects in parallel.
     private func scheduleReconnect() {
         guard !isManualDisconnect, authFailure == nil, config.connectionMode == .channel, reconnectWork == nil else { return }
-        guard reconnectAttempts < maxReconnectAttempts else {
-            state = .failed(unreachableMessage) // A network change starts a new attempt
-            return
-        }
-        reconnectAttempts += 1
+        // After a while, say so – but keep trying every 30 s instead of giving up
+        if reconnectAttempts >= maxReconnectAttempts { state = .failed(unreachableMessage) }
+        reconnectAttempts = min(reconnectAttempts + 1, maxReconnectAttempts)
         let delay = min(pow(2.0, Double(reconnectAttempts - 1)), 30.0)
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
